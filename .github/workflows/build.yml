@@ -1,0 +1,71 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Works both with the project folder in the repo and with just CloudStar-iOS.zip uploaded to it.
+      - name: Find project
+        id: p
+        run: |
+          if [ -f CloudStar-iOS.zip ]; then
+            unzip -q -o CloudStar-iOS.zip
+            echo "dir=CloudStar-iOS" >> "$GITHUB_OUTPUT"
+          elif [ -f project.yml ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=CloudStar-iOS" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: xcodegen generate
+
+      - name: Build (unsigned, Release)
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: |
+          set -o pipefail
+          xcodebuild -project CloudStar.xcodeproj -scheme CloudStar \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log
+
+      - name: Show compile errors on the run page
+        if: failure()
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: |
+          echo '### Build errors' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:" build.log | sort -u | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package IPA
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: |
+          rm -rf Payload CloudStar.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/CloudStar.app Payload/
+          zip -qry CloudStar.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudStar-ipa
+          path: ${{ steps.p.outputs.dir }}/CloudStar.ipa
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ steps.p.outputs.dir }}/build.log
